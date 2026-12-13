@@ -15,8 +15,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install requests
-      - run: python scraper_mercadona.py
+      - run: pip install requests beautifulsoup4
+      - name: Precios de Mercadona
+        run: python scraper_mercadona.py
+      - name: Precios de Ahorramás
+        run: python scraper_ahorramas.py
+        continue-on-error: true
       - name: Guardar products.json
         run: |
           git config user.name "price-bot"
