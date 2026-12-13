@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Descarga el catalogo de Mercadona (precios y ofertas) y lo guarda en products.json,
-conservando el HISTORIAL de precios de ejecuciones anteriores.
+conservando el HISTORIAL de precios de ejecuciones anteriores y los productos de otros
+supermercados (por ejemplo Ahorramas) que ya estuvieran en el archivo.
 
 Uso:
     python scraper_mercadona.py            # almacen de Madrid por defecto
@@ -111,6 +112,9 @@ def main():
     retirados = 0
     for pid, viejo in anteriores.items():
         if pid in productos:
+            continue
+        if not pid.startswith("mercadona:"):
+            productos[pid] = viejo   # productos de otros supermercados: se conservan tal cual
             continue
         try:
             desde = viejo.get("d") or hoy
