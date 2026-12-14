@@ -17,6 +17,8 @@ Formato de cada producto:
   r = precio por kg/L, f = unidad de referencia, o = precio antes de oferta,
   h = historial [[fecha, precio], ...] (solo se anota cuando el precio cambia)
   d = fecha desde la que el producto ya no esta en el catalogo (si falta, esta disponible)
+  m = direccion (URL) de la imagen del producto
+  c = categoria, por ejemplo "Huevos, leche y mantequilla > Leche y bebidas vegetales > Leche entera"
 """
 import json
 import os
@@ -101,6 +103,8 @@ def main():
                         "r": num(pi.get("reference_price")),
                         "f": pi.get("reference_format"),
                         "o": anterior if anterior and anterior > precio else None,
+                        "m": p.get("thumbnail"),   # URL de la imagen
+                        "c": " > ".join(x for x in (top.get("name"), sub.get("name"), grupo.get("name")) if x),
                         "h": actualizar_historial(anteriores.get(pid, {}).get("h", []), hoy, precio),
                     }
             time.sleep(0.3)  # no saturar el servidor

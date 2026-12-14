@@ -110,7 +110,30 @@ def _valor(tag):
     return num(m.group(1)) if m else None
 
 
-def parsear_pagina(html):
+def categoria_de(html):
+    """Categoria de la pagina a partir de las migas de pan: "Lácteos > Leche"."""
+    soup = BeautifulSoup(html, "html.parser")
+    nombres = []
+    for x in soup.select('[class*="breadcrumb"] a'):
+        t = re.sub(r"\s+", " ", x.get_text(" ", strip=True))
+        if t and t not in nombres and t.lower() not in ("inicio", "home"):
+            nombres.append(t)
+    return " > ".join(nombres) or None
+
+
+def profundidad(c):
+    return c.count(">") + 1 if c else 0
+
+
+def fusionar(destino, nuevos):
+    """Mezcla productos; si uno aparece varias veces se queda con la categoria mas concreta."""
+    for pid, p in nuevos.items():
+        v = destino.get(pid)
+        if v is None or profundidad(p.get("c")) > profundidad(v.get("c")):
+            destino[pid] = p
+
+
+def parsear_pagina(html, categoria=None):
     """Devuelve {id: producto} con los productos que aparecen en una pagina de categoria.
 
     Cada producto es un <div class="product" data-pid="..."> con:
@@ -123,7 +146,10 @@ def parsear_pagina(html):
     productos = {}
     for tile in soup.find_all("div", class_="product", attrs={"data-pid": True}):
         pid = tile["data-pid"].strip()
-        if not pid or pid in productos:
+        if not pid:
+            continue
+        cat = categoria
+        if pid in productos:
             continue
         precio = _valor(tile.select_one("span.sales span.value"))
         if precio is None:
@@ -141,6 +167,9 @@ def parsear_pagina(html):
             if m:
                 ref, fmt = num(m.group(1)), formato(m.group(2))
 
+        src = (img.get("src") or img.get("data-src")) if img else None
+        imagen = (urljoin(BASE + "/", src).split("?")[0] + "?sw=200&sh=200&sm=fit") if src else None
+
         productos[pid] = {
             "i": PREFIJO + pid,
             "s": TIENDA,
@@ -149,6 +178,8 @@ def parsear_pagina(html):
             "r": ref,
             "f": fmt,
             "o": anterior if anterior and anterior > precio else None,
+            "m": imagen,
+            "c": cat,
         }
     return productos
 
@@ -160,17 +191,18 @@ def total_esperado(html):
 
 def descargar_categoria(url):
     """Lee una categoria, paginando con ?start=&sz= . Devuelve (productos, esperado)."""
-    vistos, esperado = {}, None
+    vistos, esperado, categoria = {}, None, None
     for inicio in range(0, 3000, TAM_PAGINA):
         html = get(url, {"start": inicio, "sz": TAM_PAGINA})
         if esperado is None:
             esperado = total_esperado(html)
-        pagina = parsear_pagina(html)
-        nuevos = {k: v for k, v in pagina.items() if k not in vistos}
+            categoria = categoria_de(html)
+        pagina = parsear_pagina(html, categoria)
+        nuevos = [k for k in pagina if k not in vistos]
+        fusionar(vistos, pagina)
         pausa()
         if not nuevos:
             break
-        vistos.update(nuevos)
         if len(pagina) < TAM_PAGINA:   # ultima pagina
             break
     return vistos, esperado
@@ -259,7 +291,7 @@ def main():
                 print(f"  aviso: {len(prods)} de {esperado}; leo las subcategorias")
                 for sub in sorted(x for x in urls if x.startswith(url) and x != url):
                     extra, _ = descargar_categoria(sub)
-                    prods.update(extra)
+                    fusionar(prods, extra)
             seguidos = 0
         except RuntimeError as e:
             print(f"  FALLO: {e}")
@@ -268,9 +300,9 @@ def main():
             if seguidos >= MAX_SEGUIDOS:
                 print("La web nos esta limitando (demasiados fallos seguidos). Paro aqui para no insistir.")
                 fallidas += nivel2[n + 1:]
-                encontrados.update(prods)
+                fusionar(encontrados, prods)
                 break
-        encontrados.update(prods)
+        fusionar(encontrados, prods)
 
     completo = not fallidas
     productos = {}
