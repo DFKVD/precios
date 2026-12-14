@@ -17,6 +17,7 @@ su diseno, el script puede dejar de funcionar y habra que ajustarlo. Hazlo con c
 """
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -34,7 +35,9 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; uso-personal)"}
 RAIZ = {"frescos", "alimentacion", "bebidas", "lacteos", "limpieza",
         "cuidado-personal", "congelados", "hogar", "bebe", "mascotas"}
 TAM_PAGINA = 24            # productos por peticion al paginar
-PAUSA = 0.6                # segundos entre peticiones (no saturar el servidor)
+PAUSA = 1.5                # segundos entre peticiones (se le suma un poco al azar)
+MAX_REINTENTOS = 4         # reintentos por peticion cuando la web pide esperar (429) o falla
+MAX_SEGUIDOS = 3           # si fallan tantas categorias seguidas, se para para no insistir
 DIAS_RETENCION = 365       # cuanto tiempo se guarda un producto retirado
 MIN_PRODUCTOS = 1000       # si se descargan menos, se asume que algo fallo y no se guarda
 
@@ -52,16 +55,33 @@ def num(s):
     return round(float(s.replace(".", "").replace(",", ".")), 2)
 
 
+SESION = requests.Session()
+SESION.headers.update(HEADERS)
+
+
 def get(url, params=None):
-    for intento in range(3):
+    """Descarga una pagina. Si la web dice 'demasiadas peticiones' (429), espera y reintenta."""
+    espera = 20
+    for intento in range(1, MAX_REINTENTOS + 1):
         try:
-            r = requests.get(url, headers=HEADERS, params=params, timeout=30)
+            r = SESION.get(url, params=params, timeout=30)
+            if r.status_code == 429 or r.status_code >= 500:
+                pedido = r.headers.get("Retry-After", "")
+                seg = min(max(int(pedido) if pedido.isdigit() else espera, espera), 240)
+                print(f"  la web responde {r.status_code}; espero {seg}s (intento {intento}/{MAX_REINTENTOS})")
+                time.sleep(seg)
+                espera = min(espera * 2, 240)
+                continue
             r.raise_for_status()
             return r.text
         except requests.RequestException as e:
-            print(f"  reintento {intento + 1} ({e})")
-            time.sleep(2 * (intento + 1))
+            print(f"  error de red ({e}); reintento {intento}/{MAX_REINTENTOS}")
+            time.sleep(5 * intento)
     raise RuntimeError(f"No se pudo descargar {url}")
+
+
+def pausa():
+    time.sleep(PAUSA + random.random())
 
 
 def formato(u):
@@ -147,7 +167,7 @@ def descargar_categoria(url):
             esperado = total_esperado(html)
         pagina = parsear_pagina(html)
         nuevos = {k: v for k, v in pagina.items() if k not in vistos}
-        time.sleep(PAUSA)
+        pausa()
         if not nuevos:
             break
         vistos.update(nuevos)
@@ -226,31 +246,51 @@ def main():
     nivel2 = sorted(u for u in urls if len([p for p in urlparse(u).path.split("/") if p]) == 2)
     if not nivel2:
         raise SystemExit("No encontre categorias en la portada; la web habra cambiado. No guardo nada.")
+    random.shuffle(nivel2)   # si un dia nos cortan a mitad, no se pierden siempre las mismas
 
-    encontrados = {}
-    for url in nivel2:
-        print(url)
-        prods, esperado = descargar_categoria(url)
-        if esperado and len(prods) < esperado:
-            # La paginacion no devolvio todo: se leen tambien las subcategorias
-            print(f"  aviso: {len(prods)} de {esperado}; leo las subcategorias")
-            for sub in sorted(x for x in urls if x.startswith(url) and x != url):
-                extra, _ = descargar_categoria(sub)
-                prods.update(extra)
+    encontrados, fallidas, seguidos = {}, [], 0
+    for n, url in enumerate(nivel2):
+        print(f"[{n + 1}/{len(nivel2)}] {url}")
+        prods = {}
+        try:
+            prods, esperado = descargar_categoria(url)
+            if esperado and len(prods) < esperado:
+                # La paginacion no devolvio todo: se leen tambien las subcategorias
+                print(f"  aviso: {len(prods)} de {esperado}; leo las subcategorias")
+                for sub in sorted(x for x in urls if x.startswith(url) and x != url):
+                    extra, _ = descargar_categoria(sub)
+                    prods.update(extra)
+            seguidos = 0
+        except RuntimeError as e:
+            print(f"  FALLO: {e}")
+            fallidas.append(url)
+            seguidos += 1
+            if seguidos >= MAX_SEGUIDOS:
+                print("La web nos esta limitando (demasiados fallos seguidos). Paro aqui para no insistir.")
+                fallidas += nivel2[n + 1:]
+                encontrados.update(prods)
+                break
         encontrados.update(prods)
 
+    completo = not fallidas
     productos = {}
     for pid, p in encontrados.items():
         key = PREFIJO + pid
         p["h"] = actualizar_historial(anteriores.get(key, {}).get("h", []), hoy, p["p"])
         productos[key] = p
 
-    if len(productos) < MIN_PRODUCTOS:
+    if not productos:
+        raise SystemExit("No se descargo ningun producto de Ahorramas; no guardo nada.")
+    if completo and len(productos) < MIN_PRODUCTOS:
         raise SystemExit(f"Solo se descargaron {len(productos)} productos de Ahorramas; no guardo nada.")
 
     retirados = 0
     for key, viejo in anteriores.items():
         if key in productos:
+            continue
+        if not completo:
+            # Descarga incompleta: no sabemos si falta porque lo retiraron o porque no llegamos a leerlo.
+            productos[key] = viejo
             continue
         try:
             desde = viejo.get("d") or hoy
@@ -266,8 +306,11 @@ def main():
     salida = {"updated": hoy, "products": list(resto.values()) + list(productos.values())}
     with open(FICHERO, "w", encoding="utf-8") as f:
         json.dump(salida, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"Listo: {len(productos)} productos de Ahorramas ({retirados} retirados). "
+    print(f"Listo: {len(encontrados)} productos de Ahorramas actualizados hoy ({retirados} retirados). "
           f"Total en el archivo: {len(salida['products'])}")
+    if not completo:
+        print(f"AVISO: descarga INCOMPLETA. {len(fallidas)} de {len(nivel2)} categorias sin leer; "
+              "esos productos conservan su ultimo precio conocido. Se completara en la proxima ejecucion.")
 
 
 if __name__ == "__main__":
