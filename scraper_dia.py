@@ -32,7 +32,19 @@ API_PRUEBA = BASE + "/api/v1/plp-back/l1/all/L105/reduced"
 TIENDA = "Dia"
 PREFIJO = "dia:"
 FICHERO = "products.json"
-HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; uso-personal)"}
+# Cabeceras como las de un navegador normal (con un User-Agent raro, Dia responde 403)
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "es-ES,es;q=0.9,en;q=0.7",
+    "Accept-Encoding": "gzip, deflate",
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+}
 LEER_SUBCATEGORIAS = True  # ademas de cada categoria principal, lee sus subcategorias (mas completo, mas lento)
 PAUSA = 1.5                # segundos entre peticiones (se le suma un poco al azar)
 MAX_REINTENTOS = 4
@@ -68,6 +80,16 @@ def get(url, params=None):
                 print(f"  la web responde {r.status_code}; espero {seg}s (intento {intento}/{MAX_REINTENTOS})")
                 time.sleep(seg)
                 espera = min(espera * 2, 240)
+                continue
+            if r.status_code == 403:
+                # Diagnostico: que servidor o proteccion nos bloquea
+                print(f"  403 Forbidden. Servidor: {r.headers.get('Server')} | "
+                      f"cabeceras: {[k for k in r.headers if k.lower().startswith(('cf-', 'x-', 'akamai'))][:8]}")
+                cuerpo = re.sub(r"\s+", " ", r.text)[:300]
+                print(f"  texto de la respuesta: {cuerpo}")
+                if intento >= 2:
+                    break
+                time.sleep(5)
                 continue
             r.raise_for_status()
             return r.text
